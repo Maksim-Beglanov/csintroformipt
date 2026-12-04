@@ -1,129 +1,145 @@
-#ifndef ABSTRACT_SOLVER_HPP
-#define ABSTRACT_SOLVER_HPP
+#pragma once
 
+#include <memory>
 #include <vector>
-#include <fstream>
 #include <cstddef>
+#include <stdexcept>
+#include <ostream>
+#include <fstream>
+#include <string>
 
-// Physical state vector
-using State = std::vector<double>;
+#include <nlohmann/json.hpp>
+using json = nlohmann::json;
 
-// Differential equation: dY/dt = F(t, Y)
-class Field {
+using Real = double;
+
+namespace {
+constexpr const char* cannotopenfile = "Cannot open settings file: ";
+constexpr const char* nosuchfile = "No such file existst: ";
+}
+
+class State {
+    std::vector<Real> data_;
+
 public:
-    virtual State operator()(const double& t,
-                             const State& Y) const = 0;
+    explicit State(std::vector<Real> data) : data_(std::move(data)) {}
+    explicit State(std::size_t n) : data_(n, 0.0) {}
+    std::size_t size() const { return data_.size(); };
+    const std::vector<Real>& data() const { return data_; };
 
-    virtual ~Field() = default;
+    State operator+(const State& s) const;
+    State operator-() const;
+    State operator-(const State& s) const;
+    State operator*(Real r) const;
+    State operator/(Real r) const { return *this * (1.0/r); };
+
+    State& operator+=(const State& s);
+    State& operator-=(const State& s);
+    State& operator*=(Real r) {
+        for (Real& x : data_)
+            x *= r;
+        return *this;
+    };
+    State& operator/=(Real r) {
+        for (Real& x : data_)
+            x /= r;
+        return *this;
+    }
+
+    Real& operator[](std::size_t i) { return data_[i]; };
+    Real operator[](std::size_t i) const { return data_[i]; };
 };
 
-// Numerical integration scheme
-// Returns the increment dY for one time step
+inline State operator*(Real r, const State& s) {
+    return s * r;
+}
+std::ostream& operator<<(std::ostream& os, const State& s);
+
+class Model {
+public:
+    virtual ~Model() = default;
+    virtual void force(State& F, Real t, const State& Y) const = 0;
+};
+
 class Scheme {
 public:
-    virtual State operator()(const double& t,
-                             const State& Y,
-                             const Field& F,
-                             const double& dt) const = 0;
-
     virtual ~Scheme() = default;
+    virtual void step(Real t, const State& Y, State& dY, const Model& M, Real dt) = 0;
 };
 
-class Euler : public Scheme {
+class SchemeEuler : public Scheme {
 public:
-    State operator()(const double& t,
-                     const State& Y,
-                     const Field& F,
-                     const double& dt) const override;
+    void step(Real t, const State& Y, State& dY, const Model& M, Real dt) override;
+};
+class SchemeHeun : public Scheme {
+    State k1;
+    State k2;
+    State buf;
+public:
+    explicit SchemeHeun(std::size_t n) : k1(n), k2(n), buf(n) {}
+    void step(Real t, const State& Y, State& dY, const Model& M, Real dt) override;
+};
+class SchemeRk4 : public Scheme {
+    State k1;
+    State k2;
+    State k3;
+    State k4;
+    State buf;
+public:
+    explicit SchemeRk4(std::size_t n) : k1(n), k2(n), k3(n), k4(n), buf(n) {}
+    void step(Real t, const State& Y, State& dY, const Model& M, Real dt) override;
 };
 
-
-class Heun : public Scheme {
+class Summator {
 public:
-    State operator()(const double& t,
-                     const State& Y,
-                     const Field& F,
-                     const double& dt) const override;
+    virtual ~Summator() = default;
+    virtual void add(State& Y, const State& dY) = 0;
 };
 
-
-class RungeKutta : public Scheme {
+class SummatorNaive : public Summator {
 public:
-    State operator()(const double& t,
-                     const State& Y,
-                     const Field& F,
-                     const double& dt) const override;
+    void add(State& Y, const State& dY) override;
 };
-
-// State update: Y_new = Summation(Y, dY)
-class Summation {
+class SummatorKahan : public Summator {
+    State C;
+    State d;
+    State buf;
 public:
-    virtual State operator()(State& Y,
-                             const State& dY) = 0;
-
-    virtual ~Summation() = default;
-};
-
-class NaiveSum : public Summation {
-public:
-    State operator()(State& Y,
-                     const State& dY) override;
-};
-
-
-class KahanSum : public Summation {
-public:
-    State operator()(State& Y,
-                     const State& dY) override;
-
-private:
-    State correction;
-};
-
-// Output interface
-class Dump {
-public:
-    virtual void operator()(const double& t,
-                            const State& Y,
-                            std::ofstream& output) const = 0;
-
-    virtual ~Dump() = default;
-};
-
-class CSVDump : public Dump {
-public:
-    void operator()(const double& t,
-                    const State& Y,
-                    std::ofstream& output) const override;
-};
-
-
-class BinaryDump : public Dump {
-public:
-    void operator()(const double& t,
-                    const State& Y,
-                    std::ofstream& output) const override;
+    SummatorKahan(std::size_t n) : C(n), d(n), buf(n) {}
+    void add(State& Y, const State& dY) override;
 };
 
 class Solver {
-public:
-    Solver(State Y0,
-           const Field& F,
-           const Scheme& Sch,
-           Summation& Smt,
-           const Dump& D);
+    std::unique_ptr<Model> m;
+    std::unique_ptr<Scheme> sch;
+    std::unique_ptr<Summator> smt;
 
-    void solve(std::ofstream& output,
-               const double& bound,
-               const std::size_t& count);
-
-private:
     State Y;
+    State dY;
 
-    const Field& F;
-    const Scheme& Sch;
-    Summation& Smt;
-    const Dump& D;
+    std::string output_name;
+    bool bin_flag;
+
+    Real bound;
+    std::size_t count;
+
+    Solver(std::unique_ptr<Model> m, const json& data);
+public:
+    template <typename ModelT>
+    static Solver create(const std::string& settings_name) {
+        std::ifstream settings;
+        try {
+            settings.open(settings_name);
+        } catch (const std::ios_base::failure&) {
+            throw std::runtime_error(cannotopenfile + settings_name);
+        } if (!settings) {
+            throw std::runtime_error(nosuchfile + settings_name);
+        }
+
+        json data = json::parse(settings);
+        settings.close();
+
+        return Solver(std::make_unique<ModelT>(data), data);
+    }
+    void solve();
 };
-
-#endif
