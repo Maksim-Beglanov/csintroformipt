@@ -23,9 +23,6 @@
 *.dll
 *.so.*
 
-# Jupyter notebook
-*.ipynb
-
 # Fortran module files
 *.mod
 *.smod
@@ -40,6 +37,7 @@
 *.exe
 *.out
 *.app
+solver
 
 # Build directories
 build/
@@ -55,6 +53,8 @@ install_manifest.txt
 compile_commands.json
 
 # Temporary files
+*.json
+*.html
 *.tmp
 *.log
 *.bak
